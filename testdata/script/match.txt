@@ -1,0 +1,91 @@
+# The match selector filters by a Gerrit query, and the output composes
+# with ordinary Unix tools.
+
+gerrit load gerrit.json
+
+exec gerrit-batch chain 1
+cp stdout chain.txt
+
+# Keep only the changes that are not private.
+stdin chain.txt
+exec gerrit-batch match -is:private
+cmp stdout public.golden
+
+stdin chain.txt
+exec gerrit-batch match is:private
+stdout '^2\t'
+! stdout '^1\t'
+
+# A query with several terms.
+stdin chain.txt
+exec gerrit-batch match 'label:Code-Review<2 AND -is:private'
+cmp stdout needs-review.golden
+
+# Unlike while, match keeps the changes after a non-matching one.
+stdin chain.txt
+exec gerrit-batch match label:Verified=+1
+cmp stdout verified.golden
+
+# While stops at the first that does not match.
+stdin chain.txt
+exec gerrit-batch while label:Verified=+1
+cmp stdout verified-prefix.golden
+
+# Because the output is lines whose first field is the change number, it
+# composes with grep and head.
+stdin chain.txt
+exec gerrit-batch match is:open
+stdin stdout
+exec grep second
+stdin stdout
+exec gerrit-batch review +2
+stdout '^2 second: set Code-Review\+2$'
+
+stdin chain.txt
+exec head -2
+stdin stdout
+exec gerrit-batch set hashtag=first-two
+stdout '^1 first: add hashtag first-two$'
+stdout '^2 second: add hashtag first-two$'
+! stdout '^3'
+
+# Comments and blank lines in the input are ignored.
+stdin annotated.txt
+exec gerrit-batch match is:open
+cmp stdout annotated.golden
+
+# A bad query is reported.
+stdin chain.txt
+! exec gerrit-batch match 'nonesuch:x'
+stderr 'Bad Request: cannot parse query'
+
+! exec gerrit-batch match
+stderr 'need exactly one query argument'
+
+-- gerrit.json --
+{
+	"changes": [
+		{"number": 1, "subject": "first", "labels": {"Verified": {"ci@example.org": 1}}},
+		{"number": 2, "subject": "second", "parent": "c1", "private": true, "labels": {"Verified": {"ci@example.org": -1}}},
+		{"number": 3, "subject": "third", "parent": "c2", "labels": {"Verified": {"ci@example.org": 1}, "Code-Review": {"self@example.org": 2}}}
+	]
+}
+-- annotated.txt --
+# a comment
+
+1	ignored trailing context
+
+3
+-- public.golden --
+1	1/2 N   [V+1     ] first
+3	2/2 N   [CR+2 V+1] third
+-- needs-review.golden --
+1	1/1 N   [V+1] first
+-- verified.golden --
+1	1/2 N   [V+1     ] first
+3	2/2 N   [CR+2 V+1] third
+-- verified-prefix.golden --
+1	1/1 N   [V+1] first
+-- annotated.golden --
+1	1/2 N   [V+1     ] first
+3	2/2 N   [CR+2 V+1] third

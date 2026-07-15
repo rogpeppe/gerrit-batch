@@ -1,0 +1,88 @@
+# Add a user as a reviewer on all the CLs in a chain.
+
+gerrit load gerrit.json
+
+# "add some user as a reviewer on all these CLs"
+exec gerrit-batch chain 1
+stdin stdout
+exec gerrit-batch reviewer alice@example.org
+cmp stdout added.golden
+
+gerrit dump
+cmp stdout with-alice.json
+
+# Adding again skips, so a repeated batch is harmless.
+exec gerrit-batch chain 1
+stdin stdout
+exec gerrit-batch reviewer alice@example.org
+cmp stdout skipped.golden
+
+# Several users at once, and a CC.
+stdin chain.txt
+exec gerrit-batch reviewer bob@example.org carol@example.org
+stdout '^1 first: add bob@example.org, carol@example.org as reviewer$'
+
+stdin chain.txt
+exec gerrit-batch reviewer -cc dave@example.org
+stdout '^1 first: add dave@example.org as CC$'
+
+# Only the users that are missing get added.
+stdin chain.txt
+exec gerrit-batch reviewer alice@example.org erin@example.org
+stdout '^1 first: add erin@example.org as reviewer$'
+
+# Removing works too, and only for those present.
+stdin chain.txt
+exec gerrit-batch reviewer -remove alice@example.org
+stdout '^1 first: remove alice@example.org as reviewer$'
+
+stdin chain.txt
+exec gerrit-batch reviewer -remove alice@example.org
+stdout '^1 first: skipped: none of alice@example.org is a reviewer$'
+
+# Users are the only positional arguments, since a username cannot be
+# told from a change reference.
+! exec gerrit-batch reviewer
+stderr '^gerrit-batch: no users given$'
+
+! exec gerrit-batch reviewer -cc -remove alice@example.org
+stderr 'cannot use both -cc and -remove'
+
+-- gerrit.json --
+{
+	"changes": [
+		{"number": 1, "subject": "first"},
+		{"number": 2, "subject": "second", "parent": "c1"}
+	]
+}
+-- chain.txt --
+1
+-- added.golden --
+1 first: add alice@example.org as reviewer
+2 second: add alice@example.org as reviewer
+-- skipped.golden --
+1 first: skipped: already has alice@example.org
+2 second: skipped: already has alice@example.org
+-- with-alice.json --
+{
+	"project": "proj",
+	"branch": "main",
+	"self": "self@example.org",
+	"changes": [
+		{
+			"number": 1,
+			"subject": "first",
+			"reviewers": [
+				"alice@example.org"
+			]
+		},
+		{
+			"number": 2,
+			"subject": "second",
+			"parent": "c1",
+			"reviewers": [
+				"alice@example.org"
+			]
+		}
+	]
+}

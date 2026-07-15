@@ -1,0 +1,38 @@
+# The -json flag prints one JSON object per change, for use with jq and
+# friends.
+
+gerrit load gerrit.json
+
+exec gerrit-batch chain -json 1
+cmpenv stdout chain.golden
+
+# Selectors compose in JSON form too.
+exec gerrit-batch chain 1
+stdin stdout
+exec gerrit-batch match -json is:private
+cmpenv stdout private.golden
+
+-- gerrit.json --
+{
+	"changes": [
+		{
+			"number": 1,
+			"subject": "first",
+			"topic": "fs-loader",
+			"hashtags": ["refactor"],
+			"labels": {"Code-Review": {"self@example.org": 2}, "Verified": {"ci@example.org": 1}}
+		},
+		{
+			"number": 2,
+			"subject": "second",
+			"parent": "c1",
+			"private": true,
+			"wip": true
+		}
+	]
+}
+-- chain.golden --
+{"number":1,"change_id":"I0000000000000000000000000000000000000001","project":"proj","branch":"main","subject":"first","status":"NEW","url":"$GERRIT_URL/c/proj/+/1","owner":"self@example.org","topic":"fs-loader","hashtags":["refactor"],"private":false,"wip":false,"labels":{"Code-Review":2,"Verified":1}}
+{"number":2,"change_id":"I0000000000000000000000000000000000000002","project":"proj","branch":"main","subject":"second","status":"NEW","url":"$GERRIT_URL/c/proj/+/2","owner":"self@example.org","private":true,"wip":true}
+-- private.golden --
+{"number":2,"change_id":"I0000000000000000000000000000000000000002","project":"proj","branch":"main","subject":"second","status":"NEW","url":"$GERRIT_URL/c/proj/+/2","owner":"self@example.org","private":true,"wip":true}

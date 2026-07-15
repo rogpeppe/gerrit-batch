@@ -1,0 +1,61 @@
+# A chain that forks is ambiguous, so it is reported rather than
+# guessed at, and -to or -before says which branch is wanted.
+
+gerrit load gerrit.json
+
+# 2 and 3 both sit on top of 1.
+! exec gerrit-batch chain 1
+cmp stderr fork.golden
+
+# An upper bound picks a branch.
+exec gerrit-batch chain -to 4 1
+cmp stdout branch-a.golden
+
+exec gerrit-batch chain -to 3 1
+cmp stdout branch-b.golden
+
+exec gerrit-batch chain -before 4 1
+stdout '^1\t'
+stdout '^2\t'
+! stdout '^3\t'
+! stdout '^4\t'
+
+# Starting above the fork is unambiguous by itself.
+exec gerrit-batch chain 4
+cmp stdout branch-a.golden
+
+# An abandoned branch is a dead end, not a fork, so the chain through
+# the live branch is found without a hint.
+gerrit load abandoned-fork.json
+exec gerrit-batch chain 1
+cmp stdout branch-b.golden
+
+-- gerrit.json --
+{
+	"changes": [
+		{"number": 1, "subject": "base"},
+		{"number": 2, "subject": "branch a", "parent": "c1"},
+		{"number": 3, "subject": "branch b", "parent": "c1"},
+		{"number": 4, "subject": "branch a tip", "parent": "c2"}
+	]
+}
+-- abandoned-fork.json --
+{
+	"changes": [
+		{"number": 1, "subject": "base"},
+		{"number": 2, "subject": "branch a", "parent": "c1", "status": "ABANDONED"},
+		{"number": 3, "subject": "branch b", "parent": "c1"}
+	]
+}
+-- fork.golden --
+gerrit-batch: the chain forks above change 1, so it is ambiguous; it continues into each of:
+	2	branch a
+	3	branch b
+use -to or -before to choose one
+-- branch-a.golden --
+1	1/3 N   [] base
+2	2/3 N   [] branch a
+4	3/3 N   [] branch a tip
+-- branch-b.golden --
+1	1/2 N   [] base
+3	2/2 N   [] branch b

@@ -1,0 +1,109 @@
+# A change can be named by a git commit-ish in the current checkout, via
+# the Change-Id footer of its commit message, and the Gerrit server can
+# be inferred from the origin remote.
+
+[!exec:git] skip
+
+gerrit load gerrit.json
+
+exec git init -q
+exec git config user.email test@example.org
+exec git config user.name 'Test User'
+
+exec git commit -q --allow-empty -F msg1.txt
+exec git commit -q --allow-empty -F msg2.txt
+exec git commit -q --allow-empty -F msg3.txt
+
+# A git ref resolves to the change carrying that Change-Id.
+exec gerrit-batch chain HEAD
+cmp stdout chain.golden
+
+exec gerrit-batch chain HEAD~2
+cmp stdout chain.golden
+
+# HEAD is the default, so the chain of the current checkout needs no
+# argument at all.
+exec gerrit-batch chain
+cmp stdout chain.golden
+
+# Slicing flags take git refs too: "everything after this CL".
+exec gerrit-batch chain -after HEAD~2
+cmp stdout after-head2.golden
+
+# Actions accept git refs as change references.
+exec gerrit-batch review +2 HEAD
+stdout '^3 third: set Code-Review\+2$'
+
+exec gerrit-batch set private HEAD~1
+stdout '^2 second: make it private$'
+
+# A commit with no Change-Id footer has no change.
+exec git commit -q --allow-empty -F nofooter.txt
+! exec gerrit-batch chain HEAD
+stderr 'the git commit "HEAD" has no Change-Id footer, so it has no Gerrit change'
+
+# An unknown ref is reported as such.
+! exec gerrit-batch chain nonesuch
+stderr 'cannot find a change named "nonesuch"'
+
+# With no -g flag and no $GERRIT_BATCH_SERVER, the server is taken from
+# the origin remote. (Which URL is inferred from which remote is covered
+# by TestGerritServerForRemote, which needs no server to talk to.)
+gerrit load gerrit.json
+env GERRIT_BATCH_SERVER=
+! exec gerrit-batch chain 1
+stderr 'cannot tell which Gerrit server to use'
+
+exec git remote add origin $GERRIT_URL/proj
+exec gerrit-batch chain 1
+cmp stdout chain.golden
+
+# The gerrit-batch.server setting wins over the remote.
+exec git remote set-url origin https://wrong.example.org/proj
+exec git config gerrit-batch.server $GERRIT_URL
+exec gerrit-batch chain 1
+cmp stdout chain.golden
+
+# $GERRIT_BATCH_SERVER wins over the git settings, and -g over
+# everything.
+env GERRIT_BATCH_SERVER=$GERRIT_URL
+exec git config gerrit-batch.server https://wrong.example.org
+exec gerrit-batch chain 1
+cmp stdout chain.golden
+
+# Global flags belong to the subcommand, not to gerrit-batch itself.
+exec gerrit-batch chain -g $GERRIT_URL 1
+cmp stdout chain.golden
+
+! exec gerrit-batch -g $GERRIT_URL chain 1
+stderr '^gerrit-batch: unknown command "-g"$'
+
+-- msg1.txt --
+first
+
+Change-Id: I0000000000000000000000000000000000000001
+-- msg2.txt --
+second
+
+Change-Id: I0000000000000000000000000000000000000002
+-- msg3.txt --
+third
+
+Change-Id: I0000000000000000000000000000000000000003
+-- nofooter.txt --
+no footer here
+-- gerrit.json --
+{
+	"changes": [
+		{"number": 1, "subject": "first"},
+		{"number": 2, "subject": "second", "parent": "c1"},
+		{"number": 3, "subject": "third", "parent": "c2"}
+	]
+}
+-- chain.golden --
+1	1/3 N   [] first
+2	2/3 N   [] second
+3	3/3 N   [] third
+-- after-head2.golden --
+2	1/2 N   [] second
+3	2/2 N   [] third

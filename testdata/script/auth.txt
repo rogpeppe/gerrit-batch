@@ -1,0 +1,58 @@
+# Credentials are found in the user's .netrc or in the cookie file named
+# by the http.cookiefile git setting, matching what git-codereview and
+# git itself expect. With credentials, requests go under /a/.
+
+gerrit load gerrit.json
+
+# With no credentials, requests are anonymous and go to the plain paths.
+exec gerrit-batch chain 1
+gerrit requests
+! stdout '^/a/'
+stdout '^/changes/'
+
+# A .netrc for the server's host switches the client to /a/ paths.
+# $GERRIT_HOST is the fake server's host:port; .netrc keys on the
+# hostname alone.
+cp netrc $HOME/.netrc
+exec gerrit-batch chain 1
+gerrit requests
+stdout '^/a/changes/'
+
+# A .netrc for a different host is ignored.
+cp other-netrc $HOME/.netrc
+exec gerrit-batch chain 1
+gerrit requests
+! stdout '^/a/'
+stdout '^/changes/$'
+
+# Failing a .netrc, the cookie file named by http.cookiefile is used,
+# which is how googlesource.com credentials are usually kept.
+[!exec:git] stop
+rm $HOME/.netrc
+exec git init -q
+exec git config http.cookiefile $WORK/gitcookies
+exec gerrit-batch chain 1
+gerrit requests
+stdout '^/a/changes/'
+
+# A cookie for a domain that does not cover the server is ignored.
+exec git config http.cookiefile $WORK/other-gitcookies
+exec gerrit-batch chain 1
+gerrit requests
+! stdout '^/a/'
+
+-- gerrit.json --
+{
+	"changes": [
+		{"number": 1, "subject": "first"}
+	]
+}
+-- netrc --
+machine 127.0.0.1 login self@example.org password secretpassword
+-- other-netrc --
+machine review.example.org login someone password whatever
+-- gitcookies --
+127.0.0.1	FALSE	/	TRUE	2147483647	o	git-self.example.org=secrettoken
+-- other-gitcookies --
+.example.org	TRUE	/	TRUE	2147483647	o	git-self.example.org=secrettoken
+

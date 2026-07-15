@@ -1,0 +1,276 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/rogpeppe/gerrit-batch/internal/gerrit"
+)
+
+// clientCache holds the Gerrit client and account of the current user,
+// each created on first use.
+type clientCache struct {
+	once   sync.Once
+	client *gerrit.Client
+	url    string
+	err    error
+
+	selfOnce sync.Once
+	self     *gerrit.AccountInfo
+	selfErr  error
+}
+
+// gerrit returns the client to talk to the Gerrit server with.
+func (g *globals) gerrit() (*gerrit.Client, error) {
+	g.client.once.Do(func() {
+		g.client.client, g.client.err = g.newClient()
+		if g.client.client != nil {
+			g.client.url = g.client.client.URL
+		}
+	})
+	return g.client.client, g.client.err
+}
+
+// serverURL returns the base URL of the Gerrit server being used.
+func (g *globals) serverURL() string {
+	g.gerrit()
+	return g.client.url
+}
+
+// self returns the account of the authenticated user.
+func (g *globals) self(ctx context.Context) (*gerrit.AccountInfo, error) {
+	g.client.selfOnce.Do(func() {
+		client, err := g.gerrit()
+		if err != nil {
+			g.client.selfErr = err
+			return
+		}
+		g.client.self, g.client.selfErr = client.Self(ctx)
+		if g.client.selfErr != nil {
+			g.client.selfErr = fmt.Errorf("cannot determine the logged-in account (are your credentials set up?): %v", g.client.selfErr)
+		}
+	})
+	return g.client.self, g.client.selfErr
+}
+
+func (g *globals) newClient() (*gerrit.Client, error) {
+	server, err := g.findServer()
+	if err != nil {
+		return nil, err
+	}
+	auth, err := findAuth(server)
+	if err != nil {
+		return nil, err
+	}
+	c := &gerrit.Client{
+		URL:        server,
+		Auth:       auth,
+		HTTPClient: http.DefaultClient,
+	}
+	if g.verbose {
+		c.Log = func(format string, args ...any) {
+			fmt.Fprintf(os.Stderr, "gerrit-batch: "+format+"\n", args...)
+		}
+	}
+	return c, nil
+}
+
+// findServer returns the URL of the Gerrit server to talk to, taking it
+// from the -g flag, the GERRIT_BATCH_SERVER environment variable, the
+// gerrit-batch.server git configuration setting or the origin remote of
+// the enclosing git checkout, in that order.
+func (g *globals) findServer() (string, error) {
+	if g.server != "" {
+		return normalizeServerURL(g.server)
+	}
+	if s := os.Getenv("GERRIT_BATCH_SERVER"); s != "" {
+		return normalizeServerURL(s)
+	}
+	if s, err := gitConfig("gerrit-batch.server"); err == nil && s != "" {
+		return normalizeServerURL(s)
+	}
+	origin, err := gitConfig("remote.origin.url")
+	if err != nil || origin == "" {
+		return "", fmt.Errorf("cannot tell which Gerrit server to use: there is no -g flag, no $GERRIT_BATCH_SERVER and no git origin remote here")
+	}
+	return gerritServerForRemote(origin)
+}
+
+// gerritServerForRemote infers the URL of the Gerrit server that
+// reviews changes for the git remote at the given URL.
+func gerritServerForRemote(remote string) (string, error) {
+	u, err := url.Parse(remote)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", fmt.Errorf("cannot infer the Gerrit server from the origin remote %q: set $GERRIT_BATCH_SERVER or use the -g flag", remote)
+	}
+	host := u.Host
+	// Repositories hosted on googlesource.com are reviewed on a
+	// parallel host: go.googlesource.com is reviewed on
+	// go-review.googlesource.com.
+	if h, ok := strings.CutSuffix(host, ".googlesource.com"); ok && !strings.HasSuffix(h, "-review") {
+		host = h + "-review.googlesource.com"
+	}
+	return u.Scheme + "://" + host, nil
+}
+
+// normalizeServerURL puts a user-supplied server URL into the form
+// expected by [gerrit.Client]: an absolute URL with no trailing slash.
+func normalizeServerURL(s string) (string, error) {
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", fmt.Errorf("invalid Gerrit server URL %q: %v", s, err)
+	}
+	if u.Host == "" {
+		return "", fmt.Errorf("invalid Gerrit server URL %q: no host", s)
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/")
+	u.RawQuery, u.Fragment = "", ""
+	return u.String(), nil
+}
+
+// findAuth returns the credentials to use for the given Gerrit server,
+// looking first in the user's .netrc file and then in the cookie file
+// named by the http.cookiefile git configuration setting. It returns
+// nil if there are no credentials for the server, in which case
+// requests are made anonymously.
+func findAuth(server string) (gerrit.Auth, error) {
+	u, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+	if a := netrcAuth(u.Hostname()); a != nil {
+		return a, nil
+	}
+	if a := cookieAuth(u.Hostname()); a != nil {
+		return a, nil
+	}
+	return nil, nil
+}
+
+// netrcAuth returns the basic authentication credentials for host
+// recorded in the user's .netrc file, if there are any.
+func netrcAuth(host string) gerrit.Auth {
+	data, err := os.ReadFile(netrcPath())
+	if err != nil {
+		return nil
+	}
+	a, ok := parseNetrc(string(data))[host]
+	if !ok {
+		return nil
+	}
+	return a
+}
+
+func netrcPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	name := ".netrc"
+	if runtimeIsWindows {
+		name = "_netrc"
+	}
+	return filepath.Join(home, name)
+}
+
+// parseNetrc parses the contents of a .netrc file, returning the
+// credentials for each machine mentioned in it.
+func parseNetrc(data string) map[string]gerrit.BasicAuth {
+	entries := make(map[string]gerrit.BasicAuth)
+	var machine, login, password string
+	flush := func() {
+		// The first entry for a machine wins, as in curl and git.
+		if machine != "" && login != "" {
+			if _, ok := entries[machine]; !ok {
+				entries[machine] = gerrit.BasicAuth{Username: login, Password: password}
+			}
+		}
+		machine, login, password = "", "", ""
+	}
+	lines := strings.Split(data, "\n")
+	for i := 0; i < len(lines); i++ {
+		toks := strings.Fields(lines[i])
+		for j := 0; j < len(toks); j++ {
+			// A token's value may be on the following line, so the
+			// state is carried between lines.
+			value := func() string {
+				if j+1 < len(toks) {
+					j++
+					return toks[j]
+				}
+				return ""
+			}
+			switch toks[j] {
+			case "machine":
+				flush()
+				machine = value()
+			case "default":
+				flush()
+			case "login":
+				login = value()
+			case "password":
+				password = value()
+			case "macdef":
+				// The macro's body runs to the next empty line.
+				value()
+				for i++; i < len(lines) && strings.TrimSpace(lines[i]) != ""; i++ {
+				}
+				j = len(toks)
+			}
+		}
+	}
+	flush()
+	return entries
+}
+
+// cookieAuth returns the cookie for host held in the file named by the
+// http.cookiefile git configuration setting, if there is one. This is
+// how credentials for googlesource.com servers are usually stored.
+func cookieAuth(host string) gerrit.Auth {
+	path, err := gitConfig("http.cookiefile")
+	if err != nil || path == "" {
+		return nil
+	}
+	if rest, ok := strings.CutPrefix(path, "~"+string(filepath.Separator)); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil
+		}
+		path = filepath.Join(home, rest)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		// Netscape cookie file format: domain, whether the domain
+		// applies to subdomains, path, secure, expiry, name, value.
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) < 7 || !cookieDomainMatches(host, f[0]) {
+			continue
+		}
+		return gerrit.CookieAuth{Name: f[5], Value: f[6]}
+	}
+	return nil
+}
+
+// cookieDomainMatches reports whether a cookie for the given domain
+// should be sent to host.
+func cookieDomainMatches(host, domain string) bool {
+	if d, ok := strings.CutPrefix(domain, "."); ok {
+		return host == d || strings.HasSuffix(host, domain)
+	}
+	return host == domain
+}

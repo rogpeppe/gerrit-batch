@@ -1,0 +1,89 @@
+# The chain selector prints a chain of changes, oldest first.
+
+gerrit load gerrit.json
+
+# From any change in the chain, the whole chain is found.
+exec gerrit-batch chain 2
+cmp stdout chain.golden
+
+exec gerrit-batch chain 1
+cmp stdout chain.golden
+
+exec gerrit-batch chain 3
+cmp stdout chain.golden
+
+# A change may also be named by its Change-Id or its URL.
+exec gerrit-batch chain I0000000000000000000000000000000000000002
+cmp stdout chain.golden
+
+exec gerrit-batch chain $GERRIT_BATCH_SERVER/c/proj/+/2
+cmp stdout chain.golden
+
+# -r reverses the order.
+exec gerrit-batch chain -r 1
+cmp stdout reversed.golden
+
+# The slicing flags cut the chain down.
+exec gerrit-batch chain -after 1 2
+stdout '^2\t'
+stdout '^3\t'
+! stdout '^1\t'
+
+exec gerrit-batch chain -from 2 1
+stdout '^2\t'
+stdout '^3\t'
+! stdout '^1\t'
+
+exec gerrit-batch chain -to 2 1
+stdout '^1\t'
+stdout '^2\t'
+! stdout '^3\t'
+
+exec gerrit-batch chain -before 2 1
+stdout '^1\t'
+! stdout '^2\t'
+! stdout '^3\t'
+
+exec gerrit-batch chain -after 1 -before 3 2
+cmp stdout only2.golden
+
+# An empty range is not an error; it just selects nothing.
+exec gerrit-batch chain -after 3 -before 1 2
+! stdout .
+
+# The bounds must be in the chain.
+! exec gerrit-batch chain -from 99 1
+stderr '^gerrit-batch: -from: change 99 is not in the chain$'
+
+# -from and -after contradict each other.
+! exec gerrit-batch chain -from 1 -after 2 1
+stderr 'cannot use both -from and -after'
+
+! exec gerrit-batch chain -to 1 -before 2 1
+stderr 'cannot use both -to and -before'
+
+# A mistyped flag is reported, not quietly taken for a change reference.
+! exec gerrit-batch chain -nonesuch 1
+stderr '^flag provided but not defined: -nonesuch$'
+
+exec gerrit-batch chain -h
+stdout 'usage: gerrit-batch chain'
+
+-- gerrit.json --
+{
+	"changes": [
+		{"number": 1, "subject": "cue/load: support loading from a fs.FS"},
+		{"number": 2, "subject": "cue/load: use the new loader interface", "parent": "c1"},
+		{"number": 3, "subject": "cmd/cue: wire up the loader", "parent": "c2"}
+	]
+}
+-- chain.golden --
+1	1/3 N   [] cue/load: support loading from a fs.FS
+2	2/3 N   [] cue/load: use the new loader interface
+3	3/3 N   [] cmd/cue: wire up the loader
+-- reversed.golden --
+3	1/3 N   [] cmd/cue: wire up the loader
+2	2/3 N   [] cue/load: use the new loader interface
+1	3/3 N   [] cue/load: support loading from a fs.FS
+-- only2.golden --
+2	1/1 N   [] cue/load: use the new loader interface

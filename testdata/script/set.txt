@@ -1,0 +1,68 @@
+# Make all the CLs in the chain after this one private, and the other
+# attributes that set handles.
+
+gerrit load gerrit.json
+
+# "make all the CLs in the chain after this CL private"
+exec gerrit-batch chain -after 2 1
+stdin stdout
+exec gerrit-batch set private
+cmp stdout private.golden
+
+# 1 and 2 are untouched; 3 and 4 are private, which the P flag shows.
+exec gerrit-batch chain 1
+cmp stdout after-private.golden
+
+# Setting it again skips.
+exec gerrit-batch set private 3
+stdout '^3 third: skipped: already as wanted$'
+
+# And it can be undone.
+exec gerrit-batch set private=false 3 4
+stdout '^3 third: make it public$'
+stdout '^4 fourth: make it public$'
+
+# Several attributes at once.
+exec gerrit-batch set wip topic=fs-loader hashtag=refactor 1
+stdout '^1 first: mark it a work in progress and set its topic to fs-loader and add hashtag refactor$'
+
+exec gerrit-batch chain 1
+stdout '^1\t1/4 NW  \[\] first$'
+
+# A topic can be cleared and a hashtag removed.
+exec gerrit-batch set topic= hashtag=-refactor 1
+stdout '^1 first: clear its topic and remove hashtag refactor$'
+
+exec gerrit-batch set topic= hashtag=-refactor 1
+stdout '^1 first: skipped: already as wanted$'
+
+# Bad attributes are reported rather than taken for change references.
+! exec gerrit-batch set nonesuch=1 1
+stderr '^gerrit-batch: unknown attribute "nonesuch"$'
+
+! exec gerrit-batch set topic 1
+stderr 'topic needs a value'
+
+! exec gerrit-batch set private=maybe 1
+stderr 'invalid value for private in "private=maybe": want true or false'
+
+! exec gerrit-batch set 1
+stderr 'no attributes given'
+
+-- gerrit.json --
+{
+	"changes": [
+		{"number": 1, "subject": "first"},
+		{"number": 2, "subject": "second", "parent": "c1"},
+		{"number": 3, "subject": "third", "parent": "c2"},
+		{"number": 4, "subject": "fourth", "parent": "c3"}
+	]
+}
+-- private.golden --
+3 third: make it private
+4 fourth: make it private
+-- after-private.golden --
+1	1/4 N   [] first
+2	2/4 N   [] second
+3	3/4 NP  [] third
+4	4/4 NP  [] fourth

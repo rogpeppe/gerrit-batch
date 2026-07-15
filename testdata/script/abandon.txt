@@ -1,0 +1,53 @@
+# Abandon works from the top of the chain down, whatever order the
+# changes arrive in, since abandoning a parent first strands its
+# children. Restore goes the other way.
+
+gerrit load gerrit.json
+
+# Fed bottom-first, as a chain always is, abandon still works downwards.
+exec gerrit-batch chain 1
+stdin stdout
+exec gerrit-batch abandon -m 'going a different way'
+cmp stdout abandoned.golden
+
+exec gerrit-batch chain -all 1
+cmp stdout after.golden
+
+# The message was posted on each change.
+gerrit dump
+stdout '"going a different way"'
+
+# Abandoning again skips.
+exec gerrit-batch abandon 2
+stdout '^2 second: skipped: already abandoned$'
+
+# Restore follows the input order, so a plain chain restores parents
+# before children.
+exec gerrit-batch chain -all 1
+stdin stdout
+exec gerrit-batch restore
+cmp stdout restored.golden
+
+exec gerrit-batch restore 1
+stdout '^1 first: skipped: not abandoned$'
+
+-- gerrit.json --
+{
+	"changes": [
+		{"number": 1, "subject": "first"},
+		{"number": 2, "subject": "second", "parent": "c1"},
+		{"number": 3, "subject": "third", "parent": "c2"}
+	]
+}
+-- abandoned.golden --
+3 third: abandon
+2 second: abandon
+1 first: abandon
+-- after.golden --
+1	1/3 A   [] first
+2	2/3 A   [] second
+3	3/3 A   [] third
+-- restored.golden --
+1 first: restore
+2 second: restore
+3 third: restore

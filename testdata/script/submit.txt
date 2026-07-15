@@ -1,0 +1,82 @@
+# Submit all the CLs in a chain, and submit only as far as CI has passed.
+
+gerrit load gerrit.json
+
+# "submit all the CLs in the chain up until the first one that has
+# failed CI": change 3 has Verified-1, so 1 and 2 go and 3 and 4 stay.
+exec gerrit-batch chain 1
+stdin stdout
+exec gerrit-batch while label:Verified=+1
+cmp stdout while.golden
+
+stdin while.golden
+exec gerrit-batch submit
+cmp stdout submitted.golden
+
+# 1 and 2 are merged; 3 and 4 are untouched.
+exec gerrit-batch chain -all 4
+cmp stdout after.golden
+
+# Merged changes are skipped, so the whole chain can be submitted again
+# and only the rest of it moves.
+gerrit load gerrit.json
+exec gerrit-batch submit 1 2
+exec gerrit-batch submit 1 2 3
+cmp stdout resubmit.golden
+
+# The first change Gerrit refuses to submit stops the batch, and the
+# changes above it are named so that they can be picked up later.
+gerrit load unmergeable.json
+! exec gerrit-batch submit 1 2 3
+cmp stdout stopped.golden
+stderr '^gerrit-batch: 2 second: Conflict: change is not mergeable$'
+stderr '^gerrit-batch: not processed: 3$'
+stderr '^gerrit-batch: stopped at change 2 after 1 of 3 changes$'
+
+# 3 was left alone.
+exec gerrit-batch chain -all 3
+stdout '^3\t3/3 N'
+
+# With -k the batch carries on past the failure.
+gerrit load unmergeable.json
+! exec gerrit-batch submit -k 1 2 3
+cmp stdout keepgoing.golden
+stderr '^gerrit-batch: 1 of 3 changes failed$'
+
+-- gerrit.json --
+{
+	"changes": [
+		{"number": 1, "subject": "first", "labels": {"Verified": {"ci@example.org": 1}}},
+		{"number": 2, "subject": "second", "parent": "c1", "labels": {"Verified": {"ci@example.org": 1}}},
+		{"number": 3, "subject": "third", "parent": "c2", "labels": {"Verified": {"ci@example.org": -1}}},
+		{"number": 4, "subject": "fourth", "parent": "c3", "labels": {"Verified": {"ci@example.org": 1}}}
+	]
+}
+-- unmergeable.json --
+{
+	"changes": [
+		{"number": 1, "subject": "first"},
+		{"number": 2, "subject": "second", "parent": "c1", "errors": {"submit": "change is not mergeable"}},
+		{"number": 3, "subject": "third", "parent": "c2"}
+	]
+}
+-- while.golden --
+1	1/2 N   [V+1] first
+2	2/2 N   [V+1] second
+-- submitted.golden --
+1 first: submit
+2 second: submit
+-- after.golden --
+1	1/4 M   [V+1] first
+2	2/4 M   [V+1] second
+3	3/4 N   [V-1] third
+4	4/4 N   [V+1] fourth
+-- resubmit.golden --
+1 first: skipped: already merged
+2 second: skipped: already merged
+3 third: submit
+-- stopped.golden --
+1 first: submit
+-- keepgoing.golden --
+1 first: submit
+3 third: submit

@@ -1,0 +1,35 @@
+# When a change takes part in the chain at an older patch set than its
+# current one, the chain is out of date and saying so is worth a
+# warning: acting on it may not do what the user expects.
+
+gerrit load gerrit.json
+
+exec gerrit-batch chain 1
+cmp stdout chain.golden
+stderr '^gerrit-batch: warning: change 2 is in the chain at patch set 2 but its current patch set is 3; the chain may need rebasing$'
+
+# A chain that is up to date warns about nothing.
+gerrit load fresh.json
+exec gerrit-batch chain 1
+! stderr .
+
+-- gerrit.json --
+{
+	"changes": [
+		{"number": 1, "subject": "first"},
+		{"number": 2, "subject": "second", "parent": "c1", "patchset": 3, "chain_patchset": 2},
+		{"number": 3, "subject": "third", "parent": "c2"}
+	]
+}
+-- fresh.json --
+{
+	"changes": [
+		{"number": 1, "subject": "first"},
+		{"number": 2, "subject": "second", "parent": "c1", "patchset": 3},
+		{"number": 3, "subject": "third", "parent": "c2"}
+	]
+}
+-- chain.golden --
+1	1/3 N   [] first
+2	2/3 N   [] second
+3	3/3 N   [] third
