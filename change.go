@@ -100,7 +100,7 @@ func (g *globals) changeNumberForChangeID(ctx context.Context, id string) (int, 
 	}
 	switch len(changes) {
 	case 0:
-		return 0, fmt.Errorf("no change found with Change-Id %s", id)
+		return 0, fmt.Errorf("no change found with Change-Id %s%s", id, g.anonymousHint())
 	case 1:
 		return changes[0].Number, nil
 	}
@@ -161,7 +161,7 @@ func (g *globals) changeDetails(ctx context.Context, nums []int) ([]*gerrit.Chan
 	for i, n := range nums {
 		ch, ok := byNum[n]
 		if !ok {
-			return nil, fmt.Errorf("change %d not found", n)
+			return nil, fmt.Errorf("change %d not found%s", n, g.anonymousHint())
 		}
 		changes[i] = ch
 	}

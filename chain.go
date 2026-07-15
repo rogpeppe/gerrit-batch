@@ -199,7 +199,7 @@ func (c *chainCmd) fullChain(ctx context.Context, anchor, top int) ([]*gerrit.Ch
 	}
 	related, err := client.RelatedChanges(ctx, strconv.Itoa(anchor), "current")
 	if err != nil {
-		return nil, err
+		return nil, c.hintNotFound(err)
 	}
 	if len(related) == 0 {
 		// The change has no relatives, so it is a chain by itself.

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -53,7 +54,29 @@ func changeIDFromMessage(msg string) string {
 // git runs a git command in the current directory and returns its
 // standard output with surrounding white space removed.
 func git(args ...string) (string, error) {
+	return gitWithInput("", args...)
+}
+
+// gitWithInput is git with the given standard input. The output is not
+// trimmed of white space beyond what git itself writes, since the
+// credential protocol is line-oriented.
+func gitWithInput(input string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
+	// Never let git stop to ask the user a question: gerrit-batch is
+	// made for pipelines, where a prompt would hang the script or fight
+	// with another gerrit-batch for the terminal. Without a credential
+	// to hand, git fails and we carry on unauthenticated.
+	//
+	// Both doors have to be shut. GIT_TERMINAL_PROMPT stops git asking
+	// on the terminal, but it would then fall back to an askpass
+	// program -- and SSH_ASKPASS, which git uses in the absence of
+	// GIT_ASKPASS, is set as a matter of course on desktops, so a
+	// password dialog could appear out of nowhere. Git skips askpass
+	// entirely when GIT_ASKPASS is set but empty.
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

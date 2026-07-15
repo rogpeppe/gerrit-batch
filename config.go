@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -57,6 +58,41 @@ func (g *globals) self(ctx context.Context) (*gerrit.AccountInfo, error) {
 		}
 	})
 	return g.client.self, g.client.selfErr
+}
+
+// anonymousHint returns an explanation to add to a "no such change"
+// error when the request was made anonymously, or the empty string when
+// it was authenticated.
+//
+// Gerrit does not say "you may not see this change": it reports a
+// private change to an anonymous caller as simply not existing. Being
+// told that a change plainly visible in the browser does not exist is
+// baffling, and the cause is almost always that no credentials were
+// found, so it is worth saying so.
+// hintNotFound adds the anonymous-request explanation to a "not found"
+// reported by Gerrit, leaving every other error alone.
+func (g *globals) hintNotFound(err error) error {
+	var gerr *gerrit.Error
+	if !errors.As(err, &gerr) || gerr.StatusCode != http.StatusNotFound {
+		return err
+	}
+	hint := g.anonymousHint()
+	if hint == "" {
+		return err
+	}
+	return fmt.Errorf("%v%s", err, hint)
+}
+
+func (g *globals) anonymousHint() string {
+	client, err := g.gerrit()
+	if err != nil || client.Auth != nil {
+		return ""
+	}
+	return fmt.Sprintf("\n\tThe request was made anonymously, because no credentials for %s were found"+
+		"\n\tin ~/.netrc, in the git http.cookiefile, or from git credential fill."+
+		"\n\tGerrit hides a private change from an anonymous caller by reporting it as absent,"+
+		"\n\tso this may be a change you simply cannot see. Check that git has credentials"+
+		"\n\tfor the server, and run with -v to see whether requests go to /a/.", client.URL)
 }
 
 func (g *globals) newClient() (*gerrit.Client, error) {
@@ -137,23 +173,71 @@ func normalizeServerURL(s string) (string, error) {
 	return u.String(), nil
 }
 
-// findAuth returns the credentials to use for the given Gerrit server,
-// looking first in the user's .netrc file and then in the cookie file
-// named by the http.cookiefile git configuration setting. It returns
-// nil if there are no credentials for the server, in which case
-// requests are made anonymously.
+// findAuth returns the credentials to use for the given Gerrit server.
+// It looks in the two files that hold Gerrit credentials directly --
+// the user's .netrc and the cookie file named by the http.cookiefile
+// git setting -- and then, failing those, asks git itself, which
+// reaches whichever credential helper the user has configured. Between
+// them these cover how anyone already using Gerrit over HTTP will have
+// their credentials stored.
+//
+// It returns nil if the server has no credentials, in which case
+// requests are made anonymously, which is enough to read public changes.
 func findAuth(server string) (gerrit.Auth, error) {
 	u, err := url.Parse(server)
 	if err != nil {
 		return nil, err
 	}
+	// The files are keyed by host and so match only the server they are
+	// meant for, which is why they can safely come first: git is asked
+	// only when neither knows the server.
 	if a := netrcAuth(u.Hostname()); a != nil {
 		return a, nil
 	}
 	if a := cookieAuth(u.Hostname()); a != nil {
 		return a, nil
 	}
+	if a := gitCredentialAuth(u); a != nil {
+		return a, nil
+	}
 	return nil, nil
+}
+
+// gitCredentialAuth asks git for the credentials it would use for the
+// server, which is how to reach the credential helpers -- libsecret,
+// the macOS keychain, the Windows credential manager, "store", "cache"
+// -- that most HTTP credentials actually live in. Gerrit's HTTP
+// password is an ordinary HTTP basic credential, so whatever git has
+// for the host is what we want.
+//
+// It returns nil rather than prompting: gerrit-batch is made to be used
+// in pipelines, where two processes competing for the terminal would be
+// a mess, and where a prompt could hang a script indefinitely.
+func gitCredentialAuth(u *url.URL) gerrit.Auth {
+	// Git identifies a credential by host and port together, which is
+	// what u.Host holds.
+	in := fmt.Sprintf("protocol=%s\nhost=%s\n\n", u.Scheme, u.Host)
+	out, err := gitWithInput(in, "credential", "fill")
+	if err != nil {
+		return nil
+	}
+	var username, password string
+	for line := range strings.SplitSeq(out, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "username":
+			username = value
+		case "password":
+			password = value
+		}
+	}
+	if username == "" || password == "" {
+		return nil
+	}
+	return gerrit.BasicAuth{Username: username, Password: password}
 }
 
 // netrcAuth returns the basic authentication credentials for host

@@ -34,9 +34,13 @@ func TestScripts(t *testing.T) {
 			// finding the server.
 			env.Setenv("GERRIT_URL", srv.URL())
 			// Point HOME into the work directory so that a script can
-			// set up a .netrc and so that the person running the tests
-			// cannot have their real credentials picked up.
+			// set up a .netrc, and keep git away from the system
+			// configuration, so that the credentials and git settings
+			// of whoever runs the tests cannot reach them. Without
+			// this, a real credential helper configured on the machine
+			// would be consulted by the auth tests.
 			env.Setenv("HOME", env.WorkDir)
+			env.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 			return nil
 		},
 		Cmds: map[string]func(ts *testscript.TestScript, neg bool, args []string){

@@ -73,9 +73,19 @@ The Gerrit server is taken from the first of: the `-g` flag,
 `origin` remote of the enclosing checkout (a `*.googlesource.com` remote
 implies its `-review` host).
 
-Credentials come from `~/.netrc` or from the cookie file named by the
-`http.cookiefile` git setting, which is where `git` and `git-codereview`
-already keep them, so there is usually nothing to set up.
+Credentials come from `~/.netrc`, from the cookie file named by the
+`http.cookiefile` git setting, or, failing those, from git itself via
+`git credential fill` — which reaches whichever credential helper you
+use (libsecret, the macOS keychain, the Windows credential manager,
+`store`, `cache`). If you can already `git push` to the server over
+HTTPS, there is nothing to set up.
+
+gerrit-batch never prompts for a password: it reads the credentials you
+already have and otherwise falls back to anonymous requests. Note that
+an anonymous request cannot see **private** changes, and Gerrit reports
+them as simply not existing rather than as an authentication failure —
+so if a chain you can see in the browser comes back empty, check
+`gerrit-batch chain -v` and see whether the requests are going to `/a/`.
 
 ## See also
 

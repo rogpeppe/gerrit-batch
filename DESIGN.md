@@ -258,11 +258,39 @@ Accepted by every subcommand:
    (as `git-codereview` does), including handling of
    `commondir`/worktrees
 
-**Authentication** uses Gerrit's standard HTTP password mechanism,
-with credentials found in (in order): `~/.netrc`, the cookie file named
-by `git config http.cookiefile` (`.gitcookies`). This matches
-`git-codereview` and `git credential` conventions, so anyone already
-using Gerrit from the command line needs no extra setup.
+**Authentication** uses Gerrit's standard HTTP password mechanism, which
+is ordinary HTTP basic auth (and, on googlesource.com, a cookie).
+Credentials are found in, in order:
+
+1. `~/.netrc`
+2. the cookie file named by `git config http.cookiefile` (`.gitcookies`)
+3. `git credential fill`
+
+The first two are keyed by host and so match only the server they are
+meant for, which is why they can safely come first: git is asked only
+when neither knows the server.
+
+The third is the one that matters most in practice, and it was missing
+from the first implementation. Most people's HTTP credentials are not in
+either file — they are in a **credential helper** (libsecret on Linux,
+the macOS keychain, the Windows credential manager, `store`, `cache`),
+and `git credential fill` is the only way to reach all of them. Without
+it, gerrit-batch fell back to anonymous requests against servers like
+`cue.gerrithub.io`, which silently hides private changes rather than
+reporting an authentication failure.
+
+Two environment variables are set when shelling out to git:
+
+- `GIT_TERMINAL_PROMPT=0`, so a missing credential fails rather than
+  hanging a pipeline on a prompt;
+- `GIT_ASKPASS=` (set but empty), because `GIT_TERMINAL_PROMPT=0` alone
+  is not enough: git falls back to an askpass program, and `SSH_ASKPASS`
+  is set as a matter of course on desktops, so a password dialog would
+  otherwise appear out of nowhere. Git skips askpass when `GIT_ASKPASS`
+  is set but empty.
+
+gerrit-batch therefore only ever *reads* credentials, never establishes
+them: set them up with git as usual and gerrit-batch will find them.
 
 ## Implementation notes
 

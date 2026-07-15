@@ -10,6 +10,30 @@ gerrit requests
 ! stdout '^/a/'
 stdout '^/changes/'
 
+# Gerrit reports a private change to an anonymous caller as simply
+# absent, so a "not found" from an unauthenticated request says that
+# missing credentials may be the real reason. This holds whether the
+# change was named by number, which 404s, or by Change-Id, which just
+# matches nothing.
+! exec gerrit-batch chain 99
+stderr 'The request was made anonymously, because no credentials for '$GERRIT_URL' were found'
+stderr 'Gerrit hides a private change from an anonymous caller by reporting it as absent'
+
+! exec gerrit-batch chain I0000000000000000000000000000000000000099
+stderr 'no change found with Change-Id I0+99'
+stderr 'The request was made anonymously'
+
+# Once authenticated, a genuinely absent change is reported plainly,
+# with no misleading advice about credentials.
+cp netrc $HOME/.netrc
+! exec gerrit-batch chain 99
+stderr 'Not Found'
+! stderr 'anonymously'
+
+! exec gerrit-batch chain I0000000000000000000000000000000000000099
+! stderr 'anonymously'
+rm $HOME/.netrc
+
 # A .netrc for the server's host switches the client to /a/ paths.
 # $GERRIT_HOST is the fake server's host:port; .netrc keys on the
 # hostname alone.
@@ -41,6 +65,38 @@ exec gerrit-batch chain 1
 gerrit requests
 ! stdout '^/a/'
 
+# Failing both files, git itself is asked, which reaches whichever
+# credential helper the user has configured -- libsecret, the macOS
+# keychain and so on. This is where most HTTP credentials really live.
+exec git config --unset http.cookiefile
+chmod 0755 credhelper
+exec git config credential.helper $WORK/credhelper
+exec gerrit-batch chain 1
+gerrit requests
+stdout '^/a/changes/'
+
+# A helper that knows nothing leaves the request anonymous rather than
+# failing outright, since public changes can still be read.
+chmod 0755 emptyhelper
+exec git config credential.helper $WORK/emptyhelper
+exec gerrit-batch chain 1
+gerrit requests
+! stdout '^/a/'
+
+# The files win over the helper, so a .netrc entry for the server is
+# used even when a helper would answer too.
+cp netrc $HOME/.netrc
+exec gerrit-batch chain 1
+gerrit requests
+stdout '^/a/changes/'
+
+-- credhelper --
+#!/bin/sh
+echo username=self@example.org
+echo password=secretpassword
+-- emptyhelper --
+#!/bin/sh
+exit 0
 -- gerrit.json --
 {
 	"changes": [
